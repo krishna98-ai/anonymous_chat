@@ -1,3 +1,6 @@
+import dotenv from "dotenv";
+dotenv.config();
+
 import express from "express";
 import http from "http";
 import { Server } from "socket.io";
@@ -6,53 +9,52 @@ import cors from "cors";
 const app = express();
 const server = http.createServer(app);
 
+// Socket.IO setup
 const io = new Server(server, {
   cors: {
-    origin: "http://localhost:5173",
+    origin: process.env.CLIENT_URL,
+    methods: ["GET", "POST"],
   },
 });
 
+// Store waiting users
 let waitingQueue = [];
 
+// Track online users
+let onlineUsers = 0;
+
+// Health check route
 app.get("/", (req, res) => {
-  res.send("Bhasad App Backend Running 🚀");
+  res.send("Bhasad App Backend Running");
 });
 
-// room id bnao
+// Create unique room ID
 function createRoomId(user1, user2) {
   return [user1, user2].sort().join("_");
 }
 
-let onlineUsers=0;
-// user connect hua
+// Handle socket connection
 io.on("connection", (socket) => {
-  console.log("✅ User Connected:", socket.id);
-   onlineUsers++;
+  console.log("User Connected:", socket.id);
+
+  onlineUsers++;
 
   io.emit("online-users", {
-    count: onlineUsers
+    count: onlineUsers,
   });
 
-  // join queue
+  // Join matchmaking queue
   socket.on("join-queue", ({ name }) => {
-
     waitingQueue.push({
       socketId: socket.id,
       name,
     });
 
-    console.log("Queue:", waitingQueue);
-
-    // match check
     if (waitingQueue.length >= 2) {
-
       const user1 = waitingQueue.shift();
       const user2 = waitingQueue.shift();
 
-      const roomID = createRoomId(
-        user1.socketId,
-        user2.socketId
-      );
+      const roomID = createRoomId(user1.socketId, user2.socketId);
 
       const socket1 = io.sockets.sockets.get(user1.socketId);
       const socket2 = io.sockets.sockets.get(user2.socketId);
@@ -65,7 +67,7 @@ io.on("connection", (socket) => {
       socket1.roomID = roomID;
       socket2.roomID = roomID;
 
-      console.log(`🤝 Room Created: ${roomID}`);
+      console.log(`Room Created: ${roomID}`);
 
       socket1.emit("matched", {
         roomID,
@@ -79,7 +81,7 @@ io.on("connection", (socket) => {
     }
   });
 
-  // message
+  // Send chat message
   socket.on("message-sent", ({ roomID, message }) => {
     socket.to(roomID).emit("receive-message", {
       message,
@@ -87,53 +89,43 @@ io.on("connection", (socket) => {
     });
   });
 
-  // next buton listener
+  // Connect with next stranger
   socket.on("next-stranger", () => {
+    if (socket.roomID) {
+      socket.to(socket.roomID).emit("stranger-disconnected");
+    }
+  });
 
-  if (socket.roomID) {
-
-    socket.to(socket.roomID)
-      .emit("stranger-disconnected");
-
-  }
-
-});
-
-  //typing indicators 
+  // Typing indicator
   socket.on("typing-start", ({ roomID }) => {
-  socket.to(roomID).emit("typing", {
-    senderId: socket.id,
+    socket.to(roomID).emit("typing");
   });
-});
 
-socket.on("typing-stop", ({ roomID }) => {
-  socket.to(roomID).emit("stop-typing", {
-    senderId: socket.id,
+  socket.on("typing-stop", ({ roomID }) => {
+    socket.to(roomID).emit("stop-typing");
   });
-});
 
-  // disconnect
+  // Handle disconnect
   socket.on("disconnect", () => {
+    console.log("User Disconnected:", socket.id);
 
-    console.log("❌ Disconnected:", socket.id);
     onlineUsers--;
-      io.emit("online-users", {
-    count: onlineUsers
-  });
+
+    io.emit("online-users", {
+      count: onlineUsers,
+    });
 
     if (socket.roomID) {
       socket.to(socket.roomID).emit("stranger-disconnected");
     }
 
-    waitingQueue = waitingQueue.filter(
-      (user) => user.socketId !== socket.id
-    );
-
-    console.log("Updated Queue:", waitingQueue);
+    waitingQueue = waitingQueue.filter((user) => user.socketId !== socket.id);
   });
-
 });
 
-server.listen(3000, () => {
-  console.log("🚀 Server running on port 3000");
+// Start server
+const PORT = process.env.PORT || 3000;
+
+server.listen(PORT, () => {
+  console.log(`Server running on port ${PORT}`);
 });
