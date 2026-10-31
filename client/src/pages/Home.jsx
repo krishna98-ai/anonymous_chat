@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import socket from "../socket/socket";
 
 import LandingPage from "../components/LandingPage";
@@ -7,188 +7,194 @@ import ChatPage from "../components/ChatPage";
 import StrangerLeft from "../components/StrangerLeftPage";
 
 function Home() {
-
   const [name, setName] = useState("");
   const [strangerName, setStrangerName] = useState("");
-const [onlineCount, setOnlineCount] = useState(0);
+  const [onlineCount, setOnlineCount] = useState(0);
   const [roomID, setRoomID] = useState(null);
+
   const [isSearching, setIsSearching] = useState(false);
   const [strangerLeft, setStrangerLeft] = useState(false);
-const [isTyping, setIsTyping] = useState(false);
+  const [isTyping, setIsTyping] = useState(false);
+
   const [message, setMessage] = useState("");
   const [messages, setMessages] = useState([]);
 
-  // helper
-  const addMessage = (msg) => {
-    setMessages((prev) => [...prev, msg]);
-  };
+  const typingTimer = useRef(null);
 
+  // Socket listeners
   useEffect(() => {
-
-    socket.on("connect", () => {
+    const handleConnect = () => {
       console.log("Connected:", socket.id);
-    });
-
-      socket.on("online-users", (data) => {
-    setOnlineCount(data.count);
-  });
-
-
-    socket.on("matched", ({ roomID, strangerName }) => {
-
-      setRoomID(roomID);
-      setStrangerName(strangerName);
-      setIsSearching(false);
-      setStrangerLeft(false);
-
-    });
-
-    socket.on("receive-message", (data) => {
-      addMessage(data);
-    });
-
-    socket.on("stranger-disconnected", () => {
-
-      setStrangerLeft(true);
-      setMessages([]);
-      setRoomID(null);
-      setStrangerName("");
-
-    });
-
-    socket.on("typing", () => {
-  setIsTyping(true);
-});
-
-socket.on("stop-typing", () => {
-  setIsTyping(false);
-});
-
-    return () => {
-      socket.off("connect");
-      socket.off("matched");
-      socket.off("receive-message");
-      socket.off("stranger-disconnected");
-      socket.off("online-users");
     };
 
+    const handleOnlineUsers = (data) => {
+      setOnlineCount(data.count);
+    };
+
+    const handleMatched = ({ roomID, strangerName }) => {
+      setRoomID(roomID);
+      setStrangerName(strangerName);
+
+      setIsSearching(false);
+      setStrangerLeft(false);
+      setIsTyping(false);
+
+      setMessages([]);
+      setMessage("");
+    };
+
+    const handleReceiveMessage = (data) => {
+      setMessages((prev) => [...prev, data]);
+    };
+
+    const handleStrangerDisconnected = () => {
+      setStrangerLeft(true);
+
+      setMessages([]);
+      setMessage("");
+      setRoomID(null);
+      setStrangerName("");
+      setIsTyping(false);
+
+      clearTimeout(typingTimer.current);
+    };
+
+    const handleTyping = () => {
+      setIsTyping(true);
+    };
+
+    const handleStopTyping = () => {
+      setIsTyping(false);
+    };
+
+    socket.on("connect", handleConnect);
+    socket.on("online-users", handleOnlineUsers);
+    socket.on("matched", handleMatched);
+    socket.on("receive-message", handleReceiveMessage);
+    socket.on("stranger-disconnected", handleStrangerDisconnected);
+    socket.on("typing", handleTyping);
+    socket.on("stop-typing", handleStopTyping);
+
+    return () => {
+      socket.off("connect", handleConnect);
+      socket.off("online-users", handleOnlineUsers);
+      socket.off("matched", handleMatched);
+      socket.off("receive-message", handleReceiveMessage);
+      socket.off("stranger-disconnected", handleStrangerDisconnected);
+      socket.off("typing", handleTyping);
+      socket.off("stop-typing", handleStopTyping);
+
+      clearTimeout(typingTimer.current);
+    };
   }, []);
 
-  // join queue
+  // Join queue
   const joinQueue = () => {
-
     if (!name.trim()) return;
 
     setIsSearching(true);
     setStrangerLeft(false);
 
-    socket.emit("join-queue", {
-      name,
-    });
+    setRoomID(null);
+    setStrangerName("");
+    setMessages([]);
+    setMessage("");
+    setIsTyping(false);
 
+    socket.emit("join-queue", {
+      name: name.trim(),
+    });
   };
 
-  //handling typing event 
-  const handleTyping = (e) => {
-  setMessage(e.target.value);
+  // Typing event
+  const handleTypingInput = (e) => {
+    const value = e.target.value;
+    setMessage(value);
 
-  socket.emit("typing-start", {
-    roomID,
-  });
-
-  clearTimeout(window.typingTimer);
-
-  window.typingTimer = setTimeout(() => {
-    socket.emit("typing-stop", {
-      roomID,
-    });
-  }, 1000);
-};
-
-  // send message
-  const handleSend = () => {
-
-    if (!message.trim()) return;
     if (!roomID) return;
 
-    addMessage({
-      message,
-      senderId: socket.id,
-    });
+    socket.emit("typing-start", { roomID });
 
+    clearTimeout(typingTimer.current);
+
+    typingTimer.current = setTimeout(() => {
+      socket.emit("typing-stop", { roomID });
+    }, 1000);
+  };
+
+  // Send message
+  const handleSend = () => {
+    if (!message.trim() || !roomID) return;
+
+    const messageData = {
+      message: message.trim(),
+      senderId: socket.id,
+    };
+
+    // Show message immediately in our chat
+    setMessages((prev) => [...prev, messageData]);
+
+    // Send to stranger
     socket.emit("message-sent", {
       roomID,
-      message,
+      message: message.trim(),
     });
 
     setMessage("");
-
   };
-//handle next btn 
-const handleNextStranger = () => {
-socket.emit("next-stranger");
-  setMessages([]);
-  setRoomID(null);
-  setStrangerName("");
-  setStrangerLeft(false);
-  setIsSearching(true);
-socket.emit("next-stranger");
-  socket.emit("join-queue", {
-    name,
-  });
 
-};
-  
-  // UI FLOW (IMPORTANT)
+  // Next stranger
+  const handleNextStranger = () => {
+    if (!roomID) return;
 
-return (
-  <div>
+    clearTimeout(typingTimer.current);
 
-    {/* GLOBAL HEADER */}
-    <div style={{
-      padding: "10px",
-      borderBottom: "1px solid #ddd",
-      textAlign: "center"
-    }}>
-      🟢 Online Users: {onlineCount}
+    setMessages([]);
+    setMessage("");
+    setRoomID(null);
+    setStrangerName("");
+    setIsTyping(false);
+
+    setStrangerLeft(false);
+    setIsSearching(true);
+
+    // Emit only once
+    socket.emit("next-stranger");
+  };
+
+  return (
+    <div className="h-screen overflow-hidden">
+      {/* Global online count */}
+      <div className="border-b border-gray-700 bg-[#17212b] px-4 py-2 text-center text-sm text-gray-400">
+        🟢 Online Users: {onlineCount}
+      </div>
+
+      {/* Landing Page */}
+      {!roomID && !isSearching && !strangerLeft && (
+        <LandingPage name={name} setName={setName} joinQueue={joinQueue} />
+      )}
+
+      {/* Searching Page */}
+      {isSearching && <SearchPage />}
+
+      {/* Stranger Left Page */}
+      {strangerLeft && <StrangerLeft onFindNew={joinQueue} />}
+
+      {/* Chat Page */}
+      {roomID && (
+        <ChatPage
+          strangerName={strangerName}
+          messages={messages}
+          message={message}
+          setMessage={setMessage}
+          handleSend={handleSend}
+          isTyping={isTyping}
+          handleTyping={handleTypingInput}
+          handleNextStranger={handleNextStranger}
+        />
+      )}
     </div>
-
-    {/* PAGES */}
-    {!roomID && !isSearching && !strangerLeft && (
-      <LandingPage
-        name={name}
-        setName={setName}
-        joinQueue={joinQueue}
-      />
-    )}
-
-    {isSearching && <SearchPage />}
-
-    {strangerLeft && (
-      <StrangerLeft
-        onFindNew={() => {
-          setStrangerLeft(false);
-          setIsSearching(true);
-          socket.emit("join-queue", { name });
-        }}
-      />
-    )}
-
-    {roomID && (
-      <ChatPage
-        strangerName={strangerName}
-        messages={messages}
-        message={message}
-        setMessage={setMessage}
-        handleSend={handleSend}
-        isTyping={isTyping}  
-        handleTyping={handleTyping}
-        handleNextStranger={handleNextStranger}
-      />
-    )}
-
-  </div>
-);
+  );
 }
 
 export default Home;
